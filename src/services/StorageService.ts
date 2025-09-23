@@ -288,6 +288,29 @@ class StorageService {
       return false;
     }
   }
+// Add this to your existing StorageService
+
+// Shake detection settings
+static async setShakeSensitivity(level: 'low' | 'medium' | 'high'): Promise<boolean> {
+  try {
+    await AsyncStorage.setItem('shakeSensitivity', level);
+    return true;
+  } catch (error) {
+    console.error('Error saving shake sensitivity:', error);
+    return false;
+  }
+}
+
+static async getShakeSensitivity(): Promise<'low' | 'medium' | 'high'> {
+  try {
+    const level = await AsyncStorage.getItem('shakeSensitivity');
+    return (level as 'low' | 'medium' | 'high') || 'medium';
+  } catch (error) {
+    console.error('Error retrieving shake sensitivity:', error);
+    return 'medium';
+  }
+}
+
 }
 
 export default StorageService;
