@@ -412,7 +412,7 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
         <View style={styles.locationStatus}>
           <View style={styles.addressContainer}>
             <Text style={styles.locationText} numberOfLines={1} ellipsizeMode="tail">
-              📍 {locationData.address}
+              📍 {locationData.fullAddress}
             </Text>
             <TouchableOpacity onPress={refreshLocation} style={styles.refreshButton}>
               <Text style={styles.refreshText}>
