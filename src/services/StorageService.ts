@@ -291,6 +291,30 @@ class StorageService {
 // Add this to your existing StorageService
 
 // Shake detection settings
+// Add these to your StorageService class if they're missing
+
+// Shake detection enable/disable
+static async setShakeDetection(enabled: boolean): Promise<boolean> {
+  try {
+    await AsyncStorage.setItem('shakeDetection', enabled.toString());
+    return true;
+  } catch (error) {
+    console.error('Error saving shake detection setting:', error);
+    return false;
+  }
+}
+
+static async getShakeDetection(): Promise<boolean> {
+  try {
+    const data = await AsyncStorage.getItem('shakeDetection');
+    return data === 'true';
+  } catch (error) {
+    console.error('Error retrieving shake detection setting:', error);
+    return true; // Default to enabled
+  }
+}
+
+// Shake sensitivity (this should already be there)
 static async setShakeSensitivity(level: 'low' | 'medium' | 'high'): Promise<boolean> {
   try {
     await AsyncStorage.setItem('shakeSensitivity', level);
@@ -304,10 +328,10 @@ static async setShakeSensitivity(level: 'low' | 'medium' | 'high'): Promise<bool
 static async getShakeSensitivity(): Promise<'low' | 'medium' | 'high'> {
   try {
     const level = await AsyncStorage.getItem('shakeSensitivity');
-    return (level as 'low' | 'medium' | 'high') || 'medium';
+    return (level as 'low' | 'medium' | 'high') || 'low'; // Default to 'low'
   } catch (error) {
     console.error('Error retrieving shake sensitivity:', error);
-    return 'medium';
+    return 'low'; // Default to 'low'
   }
 }
 

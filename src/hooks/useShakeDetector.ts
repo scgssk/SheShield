@@ -1,88 +1,191 @@
 import { useEffect, useRef, useState } from 'react';
 import { accelerometer, setUpdateIntervalForType, SensorTypes } from 'react-native-sensors';
-import { Alert } from 'react-native';
-import StorageService from '../services/StorageService';
-import { LocationWithAddress } from '../services/LocationService';
+import { Alert, Vibration, DevSettings, Platform, Linking } from 'react-native';
+import { check, request, PERMISSIONS, RESULTS } from 'react-native-permissions';
 
 interface ShakeOptions {
   sensitivity?: 'low' | 'medium' | 'high';
-  onShake: (location?: LocationWithAddress) => void;
+  onShake: () => void;
   enabled?: boolean;
 }
 
 const SHAKE_THRESHOLD = {
-  low: 15,
-  medium: 18,
-  high: 22
+  low: 20, // Increased from 10
+  medium: 30, // Increased from 15
+  high: 40, // Increased from 20
 };
+
+const DEBOUNCE_TIME = 5000; // Increased to 5 seconds to prevent spamming
 
 const useShakeDetector = ({ sensitivity = 'medium', onShake, enabled = true }: ShakeOptions) => {
   const [lastUpdate, setLastUpdate] = useState<number>(0);
+  const [isDetecting, setIsDetecting] = useState<boolean>(false);
+  const [shakeStrength, setShakeStrength] = useState<number>(0);
+  const [hasVibratePermission, setHasVibratePermission] = useState<boolean>(true); // Default to true for iOS
   const lastX = useRef<number>(0);
   const lastY = useRef<number>(0);
   const lastZ = useRef<number>(0);
+  const lastShakeTime = useRef<number>(0);
+
+  // Check and request VIBRATE permission on Android
+  // useEffect(() => {
+  //   const checkVibratePermission = async () => {
+  //     if (Platform.OS === 'android') {
+  //       try {
+  //         const result = await check(PERMISSIONS.ANDROID.VIBRATE);
+  //         if (result === RESULTS.GRANTED) {
+  //           setHasVibratePermission(true);
+  //         } else {
+  //           const requestResult = await request(PERMISSIONS.ANDROID.VIBRATE);
+  //           setHasVibratePermission(requestResult === RESULTS.GRANTED);
+  //           if (requestResult !== RESULTS.GRANTED) {
+  //             console.warn('Vibrate permission denied');
+  //             Alert.alert(
+  //               'Permission Required',
+  //               'Vibration permission is needed for shake feedback. Please enable it in app settings.',
+  //               [
+  //                 {
+  //                   text: 'Open Settings',
+  //                   onPress: () => Linking.openSettings(),
+  //                 },
+  //                 { text: 'OK', style: 'cancel' },
+  //               ]
+  //             );
+  //           }
+  //         }
+  //       } catch (error) {
+  //         console.error('Error checking vibrate permission:', error);
+  //         setHasVibratePermission(false);
+  //       }
+  //     }
+  //   };
+
+  //   checkVibratePermission();
+  // }, []);
 
   useEffect(() => {
-    if (!enabled) return;
+    // Disable dev menu shake in development mode
+    if (__DEV__) {
+      DevSettings.addMenuItem('Disable Dev Menu Shake', () => {
+        console.log('Dev menu shake disabled for testing');
+      });
+    }
 
+    if (!enabled) {
+      setIsDetecting(false);
+      return;
+    }
+
+    setIsDetecting(true);
     const threshold = SHAKE_THRESHOLD[sensitivity];
-    let shakeCount = 0;
-    let lastShakeTime = 0;
 
     const handleAccelerometer = ({ x, y, z }: { x: number; y: number; z: number }) => {
       const currentTime = Date.now();
-      
-      // Check if enough time has passed between readings
+
+      // Throttle updates to 100ms
       if (currentTime - lastUpdate < 100) return;
       setLastUpdate(currentTime);
 
-      const speed = Math.abs(x + y + z - lastX.current - lastY.current - lastZ.current) / 100;
-      
+      // Calculate change in acceleration (delta)
+      const deltaX = Math.abs(x - lastX.current);
+      const deltaY = Math.abs(y - lastY.current);
+      const deltaZ = Math.abs(z - lastZ.current);
+
+      // Update last values
       lastX.current = x;
       lastY.current = y;
       lastZ.current = z;
 
-      // Detect shake based on speed
-      if (speed > threshold) {
-        const now = Date.now();
-        
-        // Count consecutive shakes
-        if (now - lastShakeTime < 1000) {
-          shakeCount++;
-        } else {
-          shakeCount = 1;
-        }
-        
-        lastShakeTime = now;
+      // Calculate shake strength based on change in acceleration
+      const currentShakeStrength = Math.sqrt(deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ);
 
-        // Trigger SOS after 3 consecutive shakes within 1 second
-        if (shakeCount >= 3) {
-          shakeCount = 0;
-          console.log('Shake SOS triggered!');
-          onShake();
-        }
-      } else {
-        // Reset if no shake detected for 1 second
-        if (Date.now() - lastShakeTime > 1000) {
-          shakeCount = 0;
+      setShakeStrength(currentShakeStrength);
+
+      if (__DEV__) {
+        console.log(
+          `Shake strength: ${currentShakeStrength.toFixed(2)} (threshold: ${threshold}, sensitivity: ${sensitivity})`
+        );
+      }
+
+      // Detect shake
+      if (currentShakeStrength > threshold) {
+        const timeSinceLastShake = currentTime - lastShakeTime.current;
+
+        if (timeSinceLastShake > DEBOUNCE_TIME) {
+          lastShakeTime.current = currentTime;
+          if (hasVibratePermission) {
+            Vibration.vibrate(200); // Haptic feedback
+          }
+
+          // Show shake alert
+          Alert.alert(
+            'Shake Detected!',
+            'You shook your phone! Do you want to trigger an emergency SOS?',
+            [
+              {
+                text: 'Cancel',
+                style: 'cancel',
+                onPress: () => {
+                  console.log('Shake canceled');
+                },
+              },
+              {
+                text: 'Trigger SOS',
+                style: 'destructive',
+                onPress: () => {
+                  console.log('🚨 Shake SOS triggered');
+                  onShake();
+                },
+              },
+            ],
+            { cancelable: true }
+          );
         }
       }
     };
 
-    const subscription = accelerometer.subscribe(handleAccelerometer);
+    console.log(`Starting shake detector: ${sensitivity} (threshold: ${threshold})`);
 
-    // Set update interval to 100ms for responsive detection
+    const subscription = accelerometer.subscribe(handleAccelerometer);
     setUpdateIntervalForType(SensorTypes.accelerometer, 100);
 
     return () => {
       subscription.unsubscribe();
-      setUpdateIntervalForType(SensorTypes.accelerometer, 1000); // Reset to default
+      setUpdateIntervalForType(SensorTypes.accelerometer, 1000);
+      setIsDetecting(false);
+      console.log('Shake detector stopped');
     };
   }, [sensitivity, onShake, enabled]);
 
+  // Manual test function for development
+  const testShake = () => {
+    if (__DEV__) {
+      console.log('🧪 Manual shake test triggered');
+      if (hasVibratePermission) {
+        Vibration.vibrate(500);
+      }
+      Alert.alert(
+        'Test Shake Detected!',
+        'You triggered a manual shake test. Proceed with SOS?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Trigger SOS',
+            style: 'destructive',
+            onPress: onShake,
+          },
+        ]
+      );
+    }
+  };
+
   return {
-    isDetecting: enabled,
+    isDetecting,
     sensitivity,
+    threshold: SHAKE_THRESHOLD[sensitivity],
+    shakeStrength,
+    testShake,
+    hasVibratePermission,
   };
 };
 

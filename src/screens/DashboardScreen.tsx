@@ -12,6 +12,8 @@ import {
   Dimensions,
   ActivityIndicator,
   Platform,
+  Vibration,
+  Linking, // Added for phone call functionality
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView as RNSafeAreaView } from 'react-native-safe-area-context';
@@ -26,7 +28,6 @@ type RootStackParamList = {
   Settings: undefined;
   PrivacyDashboard: undefined;
   RideGuardian: undefined;
-  // other routes...
 };
 
 interface DashboardScreenProps {
@@ -43,23 +44,14 @@ interface AlertItem {
 const { width } = Dimensions.get('window');
 
 const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
-  // Basic user info
   const [userName, setUserName] = useState<string>('');
   const [emergencyContact, setEmergencyContact] = useState<string>('');
-
-  // Location state
   const [locationData, setLocationData] = useState<LocationWithAddress | null>(null);
   const [locationLoading, setLocationLoading] = useState<boolean>(true);
   const [refreshingLocation, setRefreshingLocation] = useState<boolean>(false);
-
-  // Alerts state
   const [recentAlerts, setRecentAlerts] = useState<AlertItem[]>([]);
-
-  // Shake detection state
   const [shakeEnabled, setShakeEnabled] = useState<boolean>(true);
-  const [shakeSensitivity, setShakeSensitivity] = useState<'low' | 'medium' | 'high'>('medium');
-
-  // SOS keyword
+  const [shakeSensitivity, setShakeSensitivity] = useState<'low' | 'medium' | 'high'>('high');
   const [sosKeyword, setSOSKeyword] = useState<string>('');
 
   useFocusEffect(
@@ -74,35 +66,28 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
 
   const loadDashboardData = async () => {
     try {
-      // Load user data
       const user = await StorageService.getUser();
       if (user) {
         setUserName(user.name || 'User');
       }
 
-      // Load emergency contact
       const contact = await StorageService.getEmergencyContact();
       setEmergencyContact(contact || '');
 
-      // Load SOS keyword
       const keyword = await StorageService.getSOSKeyword();
       setSOSKeyword(keyword);
 
-      // Load shake settings
       const shakeData = await StorageService.getItem('shakeDetection');
       const sensitivity = await StorageService.getShakeSensitivity();
-      
       setShakeEnabled(shakeData === 'true');
-      setShakeSensitivity(sensitivity);
+      setShakeSensitivity(sensitivity || 'high');
 
-      // Load location
       startLocationTracking();
     } catch (error) {
       console.error('Error loading dashboard data:', error);
     }
   };
 
-  // Shake detector setup
   const shakeDetector = useShakeDetector({
     sensitivity: shakeSensitivity,
     enabled: shakeEnabled,
@@ -115,24 +100,23 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
     SMSSimulator.scanForThreats(async (alertData) => {
       if (alertData.isToxic) {
         await StorageService.addFlaggedMessage(alertData.message);
-        
         Alert.alert(
           '⚠️ Safety Alert',
           `Threat detected in message from ${alertData.message.sender}:\n"${alertData.message.text}"\n\nKeywords: ${alertData.keywordsFound.join(', ')}`,
           [
             { text: 'View Details', onPress: () => navigation.navigate('PrivacyDashboard') },
-            { text: 'OK', style: 'default' }
+            { text: 'OK', style: 'default' },
           ]
         );
 
-        setRecentAlerts(prev => [
+        setRecentAlerts((prev) => [
           {
             id: Date.now().toString(),
             type: 'SMS Threat',
             message: `Threat from ${alertData.message.sender}`,
             time: new Date().toLocaleTimeString(),
           },
-          ...prev.slice(0, 4)
+          ...prev.slice(0, 4),
         ]);
       }
     });
@@ -141,18 +125,16 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
   const startLocationTracking = async () => {
     console.log('Starting location tracking...');
     setLocationLoading(true);
-    
     try {
       const locationWithAddress = await LocationService.getLocationWithAddress();
       setLocationData(locationWithAddress);
     } catch (error) {
       console.error('Location error:', error);
-      // Fallback to mock Chennai location for demo
       const mockLocation: LocationWithAddress = {
         coords: { latitude: 13.0480, longitude: 80.2470 },
         address: 'Anna Salai, Nungambakkam, Chennai',
         fullAddress: 'Anna Salai near Gemini Circle, Chennai, Tamil Nadu 600034',
-        isDemo: true
+        isDemo: true,
       };
       setLocationData(mockLocation);
     } finally {
@@ -169,9 +151,34 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
   const triggerSOS = async () => {
     const contact = await StorageService.getEmergencyContact();
     const user = await StorageService.getUser();
-    
+
+    if (!contact) {
+      Alert.alert(
+        'Emergency Contact Missing',
+        'No emergency contact set. Please add one in Settings.',
+        [
+          { text: 'Settings', onPress: () => navigation.navigate('Settings') },
+          { text: 'Cancel', style: 'cancel' },
+        ]
+      );
+      return;
+    }
+
     if (!locationData) {
-      Alert.alert('SOS', 'Location not available. Still sending emergency alert?');
+      Alert.alert(
+        'SOS',
+        'Location not available. Still sending emergency alert?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Send Anyway',
+            style: 'destructive',
+            onPress: async () => {
+              await confirmSOSWithoutLocation();
+            },
+          },
+        ]
+      );
       return;
     }
 
@@ -182,10 +189,10 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
       📍 Location: ${locationData.address}
       📱 Device: ${Platform.OS.toUpperCase()}
       🛣️ Route: Anna Salai → T. Nagar
-      ⏰ Time: ${new Date().toLocaleString('en-IN', { 
+      ⏰ Time: ${new Date().toLocaleString('en-IN', {
         timeZone: 'Asia/Kolkata',
         dateStyle: 'medium',
-        timeStyle: 'medium'
+        timeStyle: 'medium',
       })}
     `;
 
@@ -193,135 +200,237 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
       '🚨 SOS ACTIVATED',
       `Emergency alert sent to ${contact}\n\n${fullMessage}`,
       [
-        { 
-          text: 'Cancel (30s)', 
+        {
+          text: 'Cancel (30s)',
           onPress: async () => {
-            // Cancel window - 30 seconds
             Alert.alert(
               'Alert Canceled',
               'Emergency alert has been canceled. Stay safe!',
               [{ text: 'OK' }]
             );
           },
-          style: 'cancel'
+          style: 'cancel',
         },
-        { 
-          text: '🚨 Confirm SOS', 
+        {
+          text: '🚨 Confirm SOS',
           style: 'destructive',
           onPress: async () => {
-            // Log the SOS event
-            await StorageService.addFlaggedMessage({
-              type: 'manual_sos',
-              message: 'Manual emergency SOS triggered',
-              trigger: 'button_press',
-              timestamp: new Date().toISOString(),
-              location: locationData,
-              contact: contact,
-              user: user?.name
-            });
-
-            Alert.alert(
-              '✅ SOS Confirmed',
-              `Emergency services notified!\n\n📞 Calling ${contact}...\n📍 Location shared: ${locationData.address}\n\nHelp is on the way! Stay in a safe location and keep your phone charged.`,
-              [{ text: 'Stay Safe' }]
-            );
-
-            // Add to recent alerts
-            setRecentAlerts(prev => [
-              {
-                id: Date.now().toString(),
-                type: 'Manual SOS',
-                message: `Emergency call to ${contact}`,
-                time: new Date().toLocaleTimeString(),
-              },
-              ...prev.slice(0, 4)
-            ]);
-          }
-        }
+            await confirmSOS();
+          },
+        },
       ]
     );
+  };
+
+  const confirmSOS = async () => {
+    const contact = await StorageService.getEmergencyContact();
+    const user = await StorageService.getUser();
+
+    await StorageService.addFlaggedMessage({
+      type: 'manual_sos',
+      message: 'Manual emergency SOS triggered',
+      trigger: 'button_press',
+      timestamp: new Date().toISOString(),
+      location: locationData,
+      contact: contact,
+      user: user?.name,
+    });
+
+    // Initiate phone call to emergency contact
+    try {
+      const phoneUrl = `tel:${contact}`;
+      const supported = await Linking.canOpenURL(phoneUrl);
+      if (supported) {
+        await Linking.openURL(phoneUrl);
+      } else {
+        throw new Error('Phone calls not supported on this device');
+      }
+    } catch (error) {
+      console.error('Error initiating phone call:', error);
+      Alert.alert(
+        'Call Failed',
+        `Unable to call ${contact}. Please try again or check the contact number.`,
+        [{ text: 'OK' }]
+      );
+    }
+
+    Alert.alert(
+      '✅ SOS Confirmed',
+      `Emergency services notified!\n\n📞 Calling ${contact}...\n📍 Location shared: ${locationData?.address}\n\nHelp is on the way! Stay in a safe location and keep your phone charged.`,
+      [{ text: 'Stay Safe' }]
+    );
+
+    setRecentAlerts((prev) => [
+      {
+        id: Date.now().toString(),
+        type: 'Manual SOS',
+        message: `Emergency call to ${contact}`,
+        time: new Date().toLocaleTimeString(),
+      },
+      ...prev.slice(0, 4),
+    ]);
+  };
+
+  const confirmSOSWithoutLocation = async () => {
+    const contact = await StorageService.getEmergencyContact();
+    const user = await StorageService.getUser();
+
+    await StorageService.addFlaggedMessage({
+      type: 'manual_sos_no_location',
+      message: 'Manual emergency SOS triggered (no location)',
+      trigger: 'button_press',
+      timestamp: new Date().toISOString(),
+      contact: contact,
+      user: user?.name,
+    });
+
+    // Initiate phone call to emergency contact
+    try {
+      const phoneUrl = `tel:${contact}`;
+      const supported = await Linking.canOpenURL(phoneUrl);
+      if (supported) {
+        await Linking.openURL(phoneUrl);
+      } else {
+        throw new Error('Phone calls not supported on this device');
+      }
+    } catch (error) {
+      console.error('Error initiating phone call:', error);
+      Alert.alert(
+        'Call Failed',
+        `Unable to call ${contact}. Please try again or check the contact number.`,
+        [{ text: 'OK' }]
+      );
+    }
+
+    Alert.alert(
+      '✅ SOS Confirmed',
+      `Emergency services notified!\n\n📞 Calling ${contact}...\n⚠️ Location unavailable\n\nHelp is on the way! Stay in a safe location and keep your phone charged.`,
+      [{ text: 'Stay Safe' }]
+    );
+
+    setRecentAlerts((prev) => [
+      {
+        id: Date.now().toString(),
+        type: 'Manual SOS (No Location)',
+        message: `Emergency call to ${contact}`,
+        time: new Date().toLocaleTimeString(),
+      },
+      ...prev.slice(0, 4),
+    ]);
   };
 
   const triggerShakeSOS = async () => {
     const contact = await StorageService.getEmergencyContact();
     const user = await StorageService.getUser();
     const location = await LocationService.getLocationWithAddress();
-    
+
+    if (!contact) {
+      Alert.alert(
+        'Emergency Contact Missing',
+        'No emergency contact set. Please add one in Settings to enable shake SOS.',
+        [
+          { text: 'Settings', onPress: () => navigation.navigate('Settings') },
+          { text: 'Cancel', style: 'cancel' },
+        ]
+      );
+      return;
+    }
+
     const shakeMessage = `🚨 SHAKE SOS ACTIVATED 🚨\n`;
-    const fullMessage = location 
-      ? `${shakeMessage}👤 User: ${user?.name || 'SheShield User'}\n📍 Location: ${location.address}\n📱 Trigger: Vigorous Phone Shake (3x)\n🔋 Battery: ${Math.round(Math.random() * 100)}%\n🛣️ Route: Anna Salai → T. Nagar\n⏰ Time: ${new Date().toLocaleString('en-IN', { 
+    const fullMessage = location
+      ? `${shakeMessage}👤 User: ${user?.name || 'SheShield User'}\n📍 Location: ${location.address}\n📱 Trigger: Phone Shake\n🛣️ Route: Anna Salai → T. Nagar\n⏰ Time: ${new Date().toLocaleString('en-IN', {
           timeZone: 'Asia/Kolkata',
           dateStyle: 'medium',
-          timeStyle: 'medium'
+          timeStyle: 'medium',
         })}`
-      : `${shakeMessage}👤 User: ${user?.name || 'SheShield User'}\n📱 Trigger: Vigorous Phone Shake (3x)\n⏰ Time: ${new Date().toLocaleString('en-IN', { 
+      : `${shakeMessage}👤 User: ${user?.name || 'SheShield User'}\n📱 Trigger: Phone Shake\n⏰ Time: ${new Date().toLocaleString('en-IN', {
           timeZone: 'Asia/Kolkata',
           dateStyle: 'medium',
-          timeStyle: 'medium'
+          timeStyle: 'medium',
         })}`;
 
     Alert.alert(
       '🛑 SHAKE SOS TRIGGERED',
-      `Your safety alert has been activated by vigorous shaking!\n\n${fullMessage}\n\nAlert sent to: ${contact}`,
+      `Your safety alert has been activated by shaking!\n\n${fullMessage}\n\nCalling: ${contact}`,
       [
-        { 
-          text: 'Cancel (15s)', 
-          onPress: async () => {
-            // Quick cancel window for accidental shakes
+        {
+          text: 'Cancel (15s)',
+          onPress: () => {
             Alert.alert(
               'Shake Alert Canceled',
-              'Emergency alert canceled. You\'re safe! The 3-shake pattern was likely accidental.',
+              'Emergency alert canceled. You\'re safe!',
               [{ text: 'OK' }]
             );
           },
-          style: 'cancel'
+          style: 'cancel',
         },
-        { 
-          text: '🚨 Confirm Emergency', 
+        {
+          text: '🚨 Confirm Emergency',
           style: 'destructive',
           onPress: async () => {
-            // Log the shake SOS event
             const shakeEvent = {
               type: 'shake_sos',
-              message: 'Emergency SOS triggered by vigorous phone shake (3x)',
+              message: 'Emergency SOS triggered by phone shake',
               trigger: 'accelerometer',
               sensitivity: shakeSensitivity,
               timestamp: new Date().toISOString(),
-              location: location ? {
-                latitude: location.coords.latitude,
-                longitude: location.coords.longitude,
-                address: location.address
-              } : null,
+              location: location
+                ? {
+                    latitude: location.coords.latitude,
+                    longitude: location.coords.longitude,
+                    address: location.address,
+                  }
+                : null,
               contact: contact,
               user: user?.name,
               deviceInfo: {
                 os: Platform.OS,
-                model: 'React Native Device'
-              }
+                model: 'React Native Device',
+              },
             };
 
             await StorageService.addFlaggedMessage(shakeEvent);
 
+            // Initiate phone call to emergency contact
+            try {
+              const phoneUrl = `tel:${contact}`;
+              const supported = await Linking.canOpenURL(phoneUrl);
+              if (supported) {
+                await Linking.openURL(phoneUrl);
+              } else {
+                throw new Error('Phone calls not supported on this device');
+              }
+            } catch (error) {
+              console.error('Error initiating phone call:', error);
+              Alert.alert(
+                'Call Failed',
+                `Unable to call ${contact}. Please try again or check the contact number.`,
+                [{ text: 'OK' }]
+              );
+            }
+
             Alert.alert(
               '🚨 SHAKE SOS CONFIRMED',
-              `Emergency services activated!\n\n📞 Calling ${contact}...\n📍 Location shared: ${location?.address || 'Current location'}\n🔋 Battery status included\n\nYour emergency contact and local authorities have been notified. Help is on the way!\n\nStay in a safe, well-lit area and keep your phone charged.`,
+              `Emergency call initiated to ${contact}!\n\n📍 Location shared: ${location?.address || 'Current location'}\n🔋 Battery status included\n\nYour emergency contact has been notified. Help is on the way!\n\nStay in a safe, well-lit area and keep your phone charged.`,
               [
-                { text: 'Stay Safe', onPress: () => {
-                  // Add to recent alerts
-                  setRecentAlerts(prev => [
-                    {
-                      id: Date.now().toString(),
-                      type: 'Shake SOS Confirmed',
-                      message: `Emergency - Shake detection activated`,
-                      time: new Date().toLocaleTimeString(),
-                    },
-                    ...prev.slice(0, 4)
-                  ]);
-                }}
+                {
+                  text: 'Stay Safe',
+                  onPress: () => {
+                    setRecentAlerts((prev) => [
+                      {
+                        id: Date.now().toString(),
+                        type: 'Shake SOS Confirmed',
+                        message: `Emergency call to ${contact}`,
+                        time: new Date().toLocaleTimeString(),
+                      },
+                      ...prev.slice(0, 4),
+                    ]);
+                  },
+                },
               ]
             );
-          }
-        }
+          },
+        },
       ]
     );
   };
@@ -332,34 +441,37 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
       'Trigger a demo toxic message alert?',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Show Alert', onPress: () => SMSSimulator.triggerDemoAlert(async (alertData) => {
-          await StorageService.addFlaggedMessage(alertData.message);
-          
-          Alert.alert(
-            '⚠️ Demo Safety Alert',
-            `DEMO: Threat detected in message from ${alertData.message.sender}:\n"${alertData.message.text}"\n\nKeywords: ${alertData.keywordsFound.join(', ')}`,
-            [
-              { text: 'View Details', onPress: () => navigation.navigate('PrivacyDashboard') },
-              { text: 'OK', style: 'default' }
-            ]
-          );
+        {
+          text: 'Show Alert',
+          onPress: () =>
+            SMSSimulator.triggerDemoAlert(async (alertData) => {
+              await StorageService.addFlaggedMessage(alertData.message);
+              Alert.alert(
+                '⚠️ Demo Safety Alert',
+                `DEMO: Threat detected in message from ${alertData.message.sender}:\n"${alertData.message.text}"\n\nKeywords: ${alertData.keywordsFound.join(', ')}`,
+                [
+                  { text: 'View Details', onPress: () => navigation.navigate('PrivacyDashboard') },
+                  { text: 'OK', style: 'default' },
+                ]
+              );
 
-          setRecentAlerts(prev => [
-            {
-              id: Date.now().toString(),
-              type: 'SMS Threat (Demo)',
-              message: `Demo threat from ${alertData.message.sender}`,
-              time: new Date().toLocaleTimeString(),
-            },
-            ...prev.slice(0, 4)
-          ]);
-        }) }
+              setRecentAlerts((prev) => [
+                {
+                  id: Date.now().toString(),
+                  type: 'SMS Threat (Demo)',
+                  message: `Demo threat from ${alertData.message.sender}`,
+                  time: new Date().toLocaleTimeString(),
+                },
+                ...prev.slice(0, 4),
+              ]);
+            }),
+        },
       ]
     );
   };
 
   const renderAlertItem = ({ item }: { item: AlertItem }) => (
-    <TouchableOpacity 
+    <TouchableOpacity
       style={styles.alertItem}
       onPress={() => {
         if (item.type.includes('SOS')) {
@@ -368,31 +480,30 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
       }}
       activeOpacity={0.7}
     >
-      <View style={[
-        styles.alertIcon,
-        item.type.includes('SOS') && styles.sosAlertIcon
-      ]}>
+      <View
+        style={[
+          styles.alertIcon,
+          item.type.includes('SOS') && styles.sosAlertIcon,
+        ]}
+      >
         <Text style={styles.alertIconText}>
           {item.type.includes('SOS') ? '🚨' : item.type.includes('Threat') ? '⚠️' : item.type.includes('Shake') ? '🤝' : '📍'}
         </Text>
       </View>
       <View style={styles.alertContent}>
-        <Text style={[
-          styles.alertType,
-          item.type.includes('SOS') && styles.sosAlertType
-        ]}>
+        <Text
+          style={[
+            styles.alertType,
+            item.type.includes('SOS') && styles.sosAlertType,
+          ]}
+        >
           {item.type}
         </Text>
-        <Text style={styles.alertMessage} numberOfLines={1}>{item.message}</Text>
+        <Text style={styles.alertMessage} numberOfLines={1}>
+          {item.message}
+        </Text>
         <Text style={styles.alertTime}>{item.time}</Text>
       </View>
-    </TouchableOpacity>
-  );
-
-  const renderQuickAction = (icon: string, title: string, onPress: () => void, color: string) => (
-    <TouchableOpacity style={[styles.quickAction, { backgroundColor: color }]} onPress={onPress}>
-      <Text style={styles.quickActionIcon}>{icon}</Text>
-      <Text style={styles.quickActionText}>{title}</Text>
     </TouchableOpacity>
   );
 
@@ -421,14 +532,16 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
             </TouchableOpacity>
           </View>
           <Text style={styles.locationSubtext}>
-            {locationData.isDemo ? '(Demo - Chennai)' : '(Live GPS)'} • {shakeEnabled && `🤝 Shake Active`}
+            {locationData.isDemo ? '(Demo - Chennai)' : '(Live GPS)'} • {shakeEnabled && `🤝 Shake Active (${shakeSensitivity})`}
           </Text>
-          <TouchableOpacity 
-            onPress={() => Alert.alert(
-              '📍 Location Details', 
-              `Full Address: ${locationData.fullAddress}\n\nCoordinates:\n${locationData.coords.latitude.toFixed(6)}, ${locationData.coords.longitude.toFixed(6)}\n\n${shakeEnabled ? 'Shake detection: ACTIVE' : 'Shake detection: OFF'}`,
-              [{ text: 'OK' }]
-            )}
+          <TouchableOpacity
+            onPress={() =>
+              Alert.alert(
+                '📍 Location Details',
+                `Full Address: ${locationData.fullAddress}\n\nCoordinates:\n${locationData.coords.latitude.toFixed(6)}, ${locationData.coords.longitude.toFixed(6)}\n\n${shakeEnabled ? `Shake detection: ACTIVE (${shakeSensitivity})` : 'Shake detection: OFF'}`,
+                [{ text: 'OK' }]
+              )
+            }
             style={styles.detailsButton}
           >
             <Text style={styles.detailsText}>Details</Text>
@@ -450,25 +563,69 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
   };
 
   const renderShakeControls = () => (
-    <TouchableOpacity 
-      style={styles.shakeControls}
+    <TouchableOpacity
+      style={[
+        styles.shakeControls,
+        shakeSensitivity === 'low' && { borderLeftColor: '#E74C3C' },
+        shakeSensitivity === 'medium' && { borderLeftColor: '#F39C12' },
+        shakeSensitivity === 'high' && { borderLeftColor: '#7ED321' },
+      ]}
       onPress={() => navigation.navigate('Settings')}
       activeOpacity={0.7}
     >
       <View style={styles.shakeHeader}>
         <Text style={styles.shakeTitle}>🤝 Shake to SOS</Text>
-        <Text style={styles.shakeStatusText}>
+        <Text
+          style={[
+            styles.shakeStatusText,
+            shakeSensitivity === 'low' && { color: '#E74C3C' },
+            shakeSensitivity === 'medium' && { color: '#F39C12' },
+            shakeSensitivity === 'high' && { color: '#7ED321' },
+          ]}
+        >
           {shakeEnabled ? 'Active' : 'Disabled'} • {shakeSensitivity}
         </Text>
       </View>
       <Text style={styles.shakeDescription}>
-        Shake phone 3x vigorously to trigger emergency
+        {shakeSensitivity === 'low'
+          ? 'Light shake to trigger emergency'
+          : shakeSensitivity === 'medium'
+          ? 'Moderate shake to trigger emergency'
+          : 'Vigorous shake to trigger emergency'}
       </Text>
+      {/* Development test controls */}
+      {__DEV__ && (
+        <View style={styles.testSection}>
+          <TouchableOpacity
+            style={[styles.testButton, { backgroundColor: shakeEnabled ? '#E74C3C' : '#27AE60' }]}
+            onPress={async () => {
+              const newEnabled = !shakeEnabled;
+              setShakeEnabled(newEnabled);
+              await StorageService.setShakeDetection(newEnabled);
+              Alert.alert(
+                'Shake Detection',
+                `Shake detection ${newEnabled ? 'ENABLED' : 'DISABLED'}`,
+                [{ text: 'OK' }]
+              );
+            }}
+          >
+            <Text style={styles.testButtonText}>
+              {shakeEnabled ? 'Disable' : 'Enable'} Shake
+            </Text>
+          </TouchableOpacity>
+          {/* {shakeDetector.shakeStrength > 0 && (
+            <Text style={styles.debugText}>
+              Current shake strength: {shakeDetector.shakeStrength.toFixed(1)}
+            </Text>
+          )} */}
+        </View>
+      )}
       <View style={styles.shakeIndicator}>
-        <View style={[
-          styles.shakeDot,
-          shakeEnabled ? styles.shakeDotActive : styles.shakeDotInactive
-        ]} />
+        <View
+          style={[styles.shakeDot,
+            shakeEnabled ? styles.shakeDotActive : styles.shakeDotInactive,
+          ]}
+        />
         <Text style={styles.shakeLastUsed}>
           Last used: {new Date().toLocaleDateString()}
         </Text>
@@ -490,7 +647,6 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
 
   return (
     <RNSafeAreaView style={styles.container} edges={['top']}>
-      {/* Header with user greeting and location */}
       <View style={styles.header}>
         <View style={styles.headerContent}>
           <Text style={styles.welcomeText}>Stay Safe, {userName}</Text>
@@ -502,14 +658,11 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
       </View>
 
       <ScrollView style={styles.scrollView} showsVerticalScrollIndicator={false}>
-        {/* Shake Detection Controls */}
         {renderShakeControls()}
-
-        {/* Quick Action Buttons */}
         <View style={styles.quickActions}>
           <View style={styles.quickActionRow}>
-            <TouchableOpacity 
-              style={[styles.quickAction, styles.sosButton]} 
+            <TouchableOpacity
+              style={[styles.quickAction, styles.sosButton]}
               onPress={triggerSOS}
               activeOpacity={0.7}
             >
@@ -519,9 +672,8 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
               <Text style={styles.sosButtonText}>SOS Alert</Text>
               <Text style={styles.sosKeywordText}>Keyword: "{sosKeyword}"</Text>
             </TouchableOpacity>
-
-            <TouchableOpacity 
-              style={[styles.quickAction, styles.rideButton]} 
+            <TouchableOpacity
+              style={[styles.quickAction, styles.rideButton]}
               onPress={() => navigation.navigate('RideGuardian')}
               activeOpacity={0.7}
             >
@@ -530,10 +682,9 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
               <Text style={styles.quickActionSubtext}>Anna Salai → T. Nagar</Text>
             </TouchableOpacity>
           </View>
-
           <View style={styles.quickActionRow}>
-            <TouchableOpacity 
-              style={[styles.quickAction, styles.chatButton]} 
+            <TouchableOpacity
+              style={[styles.quickAction, styles.chatButton]}
               onPress={triggerDemoSMS}
               activeOpacity={0.7}
             >
@@ -541,9 +692,8 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
               <Text style={styles.quickActionText}>Chat Safety</Text>
               <Text style={styles.quickActionSubtext}>Active Monitoring</Text>
             </TouchableOpacity>
-
-            <TouchableOpacity 
-              style={[styles.quickAction, styles.settingsButton]} 
+            <TouchableOpacity
+              style={[styles.quickAction, styles.settingsButton]}
               onPress={() => navigation.navigate('Settings')}
               activeOpacity={0.7}
             >
@@ -553,8 +703,6 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
             </TouchableOpacity>
           </View>
         </View>
-
-        {/* Recent Alerts Section */}
         <View style={styles.recentAlertsSection}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Recent Safety Alerts</Text>
@@ -562,7 +710,6 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
               <Text style={styles.viewAllText}>View All</Text>
             </TouchableOpacity>
           </View>
-          
           <FlatList
             data={recentAlerts}
             renderItem={renderAlertItem}
@@ -575,15 +722,13 @@ const DashboardScreen: React.FC<DashboardScreenProps> = ({ navigation }) => {
                 <Text style={styles.emptyText}>No recent alerts</Text>
                 <Text style={styles.emptySubtext}>
                   You're safe! SheShield is monitoring 24/7
-                  {shakeEnabled && '\n\n🤝 Shake detection: ACTIVE'}
+                  {shakeEnabled && `\n\n🤝 Shake detection: ACTIVE (${shakeSensitivity})`}
                 </Text>
               </View>
             }
           />
         </View>
       </ScrollView>
-
-      {/* Bottom Action Bar */}
       <View style={styles.bottomActions}>
         <CustomButton
           title="🔒 Privacy Dashboard"
@@ -601,11 +746,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#F5F7FA',
   },
-  
   scrollView: {
     flex: 1,
   },
-  // Loading Screen
   loadingContainer: {
     flex: 1,
     justifyContent: 'center',
@@ -623,7 +766,6 @@ const styles = StyleSheet.create({
     color: '#7F8C8D',
     marginTop: 4,
   },
-  // Header Styles
   header: {
     padding: 20,
     backgroundColor: '#4A90E2',
@@ -646,7 +788,6 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.8)',
     textAlign: 'center',
   },
-  // Location Status
   locationStatus: {
     alignItems: 'center',
     marginBottom: 8,
@@ -693,7 +834,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginTop: 2,
   },
-  // Shake Controls
   shakeControls: {
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
@@ -722,7 +862,6 @@ const styles = StyleSheet.create({
   },
   shakeStatusText: {
     fontSize: 12,
-    color:  '#7ED321',
     fontWeight: '600',
     marginLeft: 8,
   },
@@ -754,7 +893,28 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#6C757D',
   },
-  // Quick Actions
+  testSection: {
+    marginBottom: 12,
+    alignItems: 'center',
+  },
+  testButton: {
+    padding: 10,
+    borderRadius: 8,
+    marginVertical: 4,
+    minWidth: 120,
+  },
+  testButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  debugText: {
+    fontSize: 12,
+    color: '#7F8C8D',
+    textAlign: 'center',
+    marginTop: 4,
+  },
   quickActions: {
     padding: 0,
   },
@@ -832,7 +992,6 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.8)',
     fontSize: 11,
   },
-  // Recent Alerts
   recentAlertsSection: {
     flex: 1,
     paddingHorizontal: 20,
@@ -933,7 +1092,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
   },
-  // Bottom Actions
   bottomActions: {
     padding: 20,
     paddingBottom: 40,
